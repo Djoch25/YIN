@@ -1,117 +1,111 @@
-let frequency = -1;
+var audioContext = null;
+var isPlaying = false;
+var sourceNode = null;
+var analyser = null;
+var theBuffer = null;
+var DEBUGCANVAS = null;
+var mediaStreamSource = null;
+var detectorElem, 
+    canvasElem,
+    waveCanvas,
+    pitchElem,
+    noteElem,
+    detuneElem,
+    detuneAmount;
 
-const cnv = document.createElement("canvas");
-const ctx = cnv.getContext("2d");
-cnv.width = 200;
-cnv.height = 200;
-ctx.font = "50px Arial";
+function startPitchDetect() {   
+    navigator.mediaDevices.getUserMedia(
+    {
+        "audio": {
+            "mandatory": {
+                "googEchoCancellation": "false",
+                "googAutoGainControl": "false",
+                "googNoiseSuppression": "false",
+                "googHighpassFilter": "false"
+            },
+            "optional": []
+        },
+    }).then((stream) => {
+        mediaStreamSource = audioContext.createMediaStreamSource(stream);
 
-document.body.appendChild(cnv);
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048;
+        mediaStreamSource.connect( analyser );
+        updatePitch();
+    }).catch((err) => {
+        console.error(`${err.name}: ${err.message}`);
+        alert('Stream generation failed.');
+    });
+}
+
+var rafID = null;
+var tracks = null;
+var buflen = 2048;
+var buf = new Float32Array( buflen );
+
+function autoCorrelate( buf, sampleRate ) {
+    // Implements the ACF2+ algorithm
+    var SIZE = buf.length;
+    var rms = 0;
+
+    for (var i=0;i<SIZE;i++) {
+        var val = buf[i];
+        rms += val*val;
+    }
+    rms = Math.sqrt(rms/SIZE);
+    if (rms<0.01) // not enough signal
+        return -1;
+
+    var r1=0, r2=SIZE-1, thres=0.2;
+    for (var i=0; i<SIZE/2; i++)
+        if (Math.abs(buf[i])<thres) { r1=i; break; }
+    for (var i=1; i<SIZE/2; i++)
+        if (Math.abs(buf[SIZE-i])<thres) { r2=SIZE-i; break; }
+
+    buf = buf.slice(r1,r2);
+    SIZE = buf.length;
+
+    var c = new Array(SIZE).fill(0);
+    for (var i=0; i<SIZE; i++)
+        for (var j=0; j<SIZE-i; j++)
+            c[i] = c[i] + buf[j]*buf[j+i];
+
+    var d=0; while (c[d]>c[d+1]) d++;
+    var maxval=-1, maxpos=-1;
+    for (var i=d; i<SIZE; i++) {
+        if (c[i] > maxval) {
+            maxval = c[i];
+            maxpos = i;
+        }
+    }
+    var T0 = maxpos;
+
+    var x1=c[T0-1], x2=c[T0], x3=c[T0+1];
+    a = (x1 + x3 - 2*x2)/2;
+    b = (x3 - x1)/2;
+    if (a) T0 = T0 - b/(2*a);
+
+    return sampleRate/T0;
+}
+
+function updatePitch( time ) {
+    var cycles = new Array;
+    analyser.getFloatTimeDomainData( buf );
+    var ac = autoCorrelate( buf, audioContext.sampleRate );
+
+    btn.textContent = Math.floor(ac);
+
+    if (!window.requestAnimationFrame)
+        window.requestAnimationFrame = window.webkitRequestAnimationFrame;
+    rafID = window.requestAnimationFrame( updatePitch );
+}
 
 const btn = document.createElement("button");
-btn.textContent = "START MIC";
-btn.addEventListener("click", () => {
-    startMic().then(loop);
-    btn.remove();
-});
-
+btn.textContent = "START";
 document.body.appendChild(btn);
 
-const loop = () => {
-    requestAnimationFrame(loop);
+btn.addEventListener("click", () => {
+    audioContext = new AudioContext();
 
-    ctx.clearRect(0, 0, cnv.width, cnv.height);
-    ctx.fillText(Math.floor(frequency * 100) / 100, 50, 60);
-}
-
-const startMic = async() => {
-    const stream = await navigator.mediaDevices.getUserMedia({audio: true});
-    const audioContext = new AudioContext();
-    const sampleRate = audioContext.sampleRate;
-    const source = audioContext.createMediaStreamSource(stream);
-    const processor = audioContext.createScriptProcessor(2048, 1, 1);
-
-    source.connect(processor);
-
-    processor.onaudioprocess = (event) => {
-        const buffer = event.inputBuffer.getChannelData(0);
-
-        frequency = yin(buffer, sampleRate, 1000, 0.1).frequency;
-    }
-}
-
-const yin = (buffer, sampleRate, maxLag, threshold = 0.1) => {
-    const len = buffer.length;
-
-    // 1. Difference Function
-    const df = new Float32Array(maxLag + 1);
-
-    for (let tau = 0; tau <= maxLag; tau++) {
-        let sum = 0;
-
-        for (let i = 0; i < len - tau; i++) {
-            const diff = (buffer[i] - buffer[i + tau]);
-            sum += diff * diff;
-        }
-
-        df[tau] = sum;
-    }
-
-    // 2. CMNDF
-    const cmndf = new Float32Array(maxLag + 1);
-    cmndf[0] = 1;
-
-    let runningSum = 0;
-
-    for (let tau = 1; tau <= maxLag; tau++) {
-        runningSum += df[tau];
-
-        cmndf[tau] = runningSum === 0 ? 1 : (df[tau] * tau) / runningSum;
-    }
-
-    // 3. Absolute threshold
-    let tau = -1;
-
-    for (let i = 2; i <= maxLag; i++) {
-        if (cmndf[i] < threshold) {
-
-            // cerca il minimo locale
-            while (i + 1 <= maxLag && cmndf[i + 1] < cmndf[i]) {
-                i++;
-            }
-
-            tau = i;
-            break;
-        }
-    }
-
-    if (tau === -1) {
-        return {
-            frequency: -1,
-            confidence: -1
-        }
-    }
-
-    // 4. Interpolazione parabolica
-    let betterTau = tau;
-
-    if (tau > 0 && tau < maxLag) {
-        const s0 = cmndf[tau - 1];
-        const s1 = cmndf[tau];
-        const s2 = cmndf[tau + 1];
-
-        const denominator = 2 * (2 * s1 - s2 - s0);
-
-        if (Math.abs(denominator) > 1e-12) {
-            betterTau += (s2 - s0) / denominator;
-        }
-    }
-
-    // 5. Frequenza fondamentale
-    const frequency = sampleRate / betterTau;
-
-    return {
-        frequency,
-        confidence: 1 - cmndf[tau],
-    };
-}
+    startPitchDetect();
+});
