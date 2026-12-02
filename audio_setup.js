@@ -112,7 +112,7 @@ function updatePitch( time ) {
     analyser.getFloatTimeDomainData( buf );
     var ac = autoCorrelate( buf, audioContext.sampleRate );
     var midi = Math.log2(ac / 440) * 12 + 69;
-    btn.textContent = Math.floor(midi) + "  " + Math.floor(ac);
+    btn.textContent = Math.round(midi) + "  " + Math.round(ac);
 
     if (!window.requestAnimationFrame)
         window.requestAnimationFrame = window.webkitRequestAnimationFrame;
