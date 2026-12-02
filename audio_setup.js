@@ -1,68 +1,94 @@
 let audioContext = null;
-let mediaStream = null;
+let isPlaying = false;
+let sourceNode = null;
+let analyser = null;
+let theBuffer = null;
+let DEBUGCANVAS = null;
 let mediaStreamSource = null;
-let workletNode = null;
+let detectorElem, 
+    canvasElem,
+    waveCanvas,
+    pitchElem,
+    noteElem,
+    detuneElem,
+    detuneAmount;
+
+const startPitchDetect = () => {   
+    navigator.mediaDevices.getUserMedia(
+    {
+        "audio": {
+            "mandatory": {
+                "googEchoCancellation": "false",
+                "googAutoGainControl": "false",
+                "googNoiseSuppression": "false",
+                "googHighpassFilter": "false"
+            },
+            "optional": []
+        },
+    }).then((stream) => {
+        mediaStreamSource = audioContext.createMediaStreamSource(stream);
+
+        analyser = audioContext.createAnalyser();
+        analyser.fftSize = 2048;
+        mediaStreamSource.connect( analyser );
+        updatePitch();
+    }).catch((err) => {
+        console.error(`${err.name}: ${err.message}`);
+        alert('Stream generation failed.');
+    });
+}
+
+let rafID = null;
+let tracks = null;
+const buflen = 2048;
+const buf = new Float32Array( buflen );
+
+
+const worker = new Worker("./audio-worker.js");
+let workerBusy = false;
+let lastFrequency = -1;
+
+worker.onmessage = (event) => {
+    workerBusy = false;
+
+    const ac = event.data;
+
+    if (ac > 0) {
+        const midi = Math.log2(ac / 440) * 12 + 69;
+        btn.textContent = Math.round(midi) + "  " + Math.round(ac);
+    }
+};
+
+const updatePitch = () => {
+
+    analyser.getFloatTimeDomainData(buf);
+
+    // Non inviare nuovi dati se il Worker sta ancora lavorando
+    if (!workerBusy) {
+
+        workerBusy = true;
+
+        // Copia i campioni: non trasferire direttamente buf.buffer!
+        const samples = new Float32Array(buf);
+
+        worker.postMessage(
+            {
+                samples: samples,
+                sampleRate: audioContext.sampleRate
+            },
+            [samples.buffer]
+        );
+    }
+
+    rafID = requestAnimationFrame(updatePitch);
+};
 
 const btn = document.createElement("button");
 btn.textContent = "START";
 document.body.appendChild(btn);
 
-btn.addEventListener("click", async () => {
+btn.addEventListener("click", () => {
+    audioContext = new AudioContext();
 
-    try {
-
-        // Creazione AudioContext
-        audioContext = new AudioContext();
-
-        await audioContext.audioWorklet.addModule(
-            "audio_worklet.js"
-        );
-
-        // Richiesta microfono
-        mediaStream = await navigator.mediaDevices.getUserMedia({
-            audio: true
-        });
-
-        // Creazione sorgente audio
-        mediaStreamSource =
-            audioContext.createMediaStreamSource(mediaStream);
-
-        // Creazione AudioWorkletNode
-        workletNode = new AudioWorkletNode(
-            audioContext,
-            "audio_worklet"
-        );
-
-        // Ricezione frequenza calcolata
-        workletNode.port.onmessage = (event) => {
-
-            const frequency = event.data;
-
-            if (frequency > 0) {
-
-                const midi = Math.round(
-                    69 + 12 * Math.log2(frequency / 440)
-                );
-
-                btn.textContent = midi + "  " +
-                    Math.round(frequency) + " Hz";
-            }
-        };
-
-        // Collegamento dei nodi
-        mediaStreamSource.connect(workletNode);
-
-        // Mantiene attivo il processamento senza riprodurre
-        // il microfono dagli altoparlanti
-        workletNode.connect(audioContext.destination);
-
-        btn.textContent = "Listening...";
-
-    } catch (err) {
-
-        console.error(err);
-        btn.textContent = "ERROR";
-
-    }
-
+    startPitchDetect();
 });
